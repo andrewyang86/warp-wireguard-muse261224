@@ -283,7 +283,7 @@ write_router_config() { # 解析 wgcf 文件生成 router 配置;含私钥,权�
   rm -f "$tmp_config"
   if ! PROFILE_FILE="$PROFILE_FILE" ACCOUNT_FILE="$ACCOUNT_FILE" \
        ROUTER_CONFIG_TMP="$tmp_config" FIXED_PORT="$FIXED_PORT" python3 - <<'PYEOF'
-import base64, ipaddress, json, os, re, sys
+import base64, ipaddress, json, os, re, ssl, sys, urllib.request
 
 profile_path = os.environ["PROFILE_FILE"]
 account_path = os.environ["ACCOUNT_FILE"]
@@ -338,17 +338,58 @@ if len(v4) != 1 or len(v6) != 1:
     print("wgcf-profile.conf 必须包含一个 IPv4 Address 和一个 IPv6 Address", file=sys.stderr)
     sys.exit(1)
 
-match = re.search(r'(?m)^\s*client_id\s*=\s*["\']([^"\']+)["\']', account_text)
-if not match:
-    print("wgcf-account.toml 缺少 client_id", file=sys.stderr)
-    sys.exit(1)
+def account_value(name):
+    found = re.search(
+        r'(?m)^\s*' + re.escape(name) + r'\s*=\s*["\']([^"\']+)["\']',
+        account_text,
+    )
+    return found.group(1) if found else ""
+
+client_id = account_value("client_id")
+if not client_id:
+    # wgcf 只把 device_id/access_token 等写入 account 文件,不写 client_id;
+    # 用已注册账户向 Cloudflare 查询 config.client_id,再缓存回本地文件。
+    device_id = account_value("device_id")
+    access_token = account_value("access_token")
+    if not device_id or not access_token:
+        print("wgcf-account.toml 缺少 device_id/access_token,无法查询 client_id", file=sys.stderr)
+        sys.exit(1)
+    request = urllib.request.Request(
+        f"https://api.cloudflareclient.com/v0a5641/reg/{device_id}",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "User-Agent": "1.1.1.1/6.38.9-5641 (Android 16.0.0)",
+            "CF-Client-Version": "a-6.38.9-5641",
+            "Connection": "Keep-Alive",
+        },
+    )
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        with urllib.request.urlopen(request, timeout=15, context=context) as response:
+            device = json.load(response)
+        client_id = device["config"]["client_id"]
+    except Exception as e:
+        print(f"向 Cloudflare 查询 client_id 失败: {e}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        with open(account_path, "a", encoding="utf-8") as account_file:
+            if account_text and not account_text.endswith("\n"):
+                account_file.write("\n")
+            account_file.write(f"client_id = '{client_id}'\n")
+        os.chmod(account_path, 0o600)
+    except Exception as e:
+        print(f"缓存 client_id 到 wgcf-account.toml 失败: {e}", file=sys.stderr)
+        sys.exit(1)
+
 try:
-    reserved = list(base64.b64decode(match.group(1), validate=True))
+    reserved = list(base64.b64decode(client_id, validate=True))
 except Exception:
-    print("wgcf-account.toml 的 client_id 不是有效 base64", file=sys.stderr)
+    print("client_id 不是有效 base64", file=sys.stderr)
     sys.exit(1)
 if len(reserved) != 3:
-    print("wgcf-account.toml 的 client_id 解码后不是 3 字节", file=sys.stderr)
+    print("client_id 解码后不是 3 字节", file=sys.stderr)
     sys.exit(1)
 
 config = {
