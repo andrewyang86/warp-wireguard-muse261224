@@ -34,7 +34,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/andrewyang86/warp-wireguard-
 5) 卸载 (自动先解除本脚本接入,再停 WireGuard 通道)
 6) 重新注册 WireGuard 账户
 7) 解除本脚本节点接入,恢复直连 (保留 WireGuard 通道)
-8) 查看 IPv6 记录 (选项1/4/6未标记 + 我的手动标记,最近 50 条)
+8) 查看 IPv6 记录 (选项1/4/6/自动变IP未标记 + 我的手动标记,最近 50 条)
 9) 标记目前的 IPv6 出口 (询问 y=不送中 / n=送中,并记录)
 0) 退出
 ```
@@ -46,7 +46,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/andrewyang86/warp-wireguard-
 - 菜单 6 重新注册换账户：确认默认否；先备份旧账户/配置，注册或新通道自检失败时自动恢复旧账户并重启通道。
 - 菜单 7 只解除本脚本的节点接入，恢复直连，WireGuard 通道保留。
 
-IPv6 记录在 `/etc/warp-wireguard/ip-history.log`，格式为北京时间(UTC+8)、来源、IPv6、未标记/手动标记，菜单 8 看最近 50 条。
+IPv6 记录在 `/etc/warp-wireguard/ip-history.log`，格式为北京时间(UTC+8)、来源、IPv6、未标记/手动标记，菜单 8 看最近 50 条。通道安装后还会启用每分钟自动变 IP 监控：公网 IPv6 出口变化时自动记录旧地址和新地址（未标记），没变不记录；卸载菜单 5 会停掉监控并保留历史记录。
 
 ## 凭据与文件位置
 
@@ -56,7 +56,7 @@ IPv6 记录在 `/etc/warp-wireguard/ip-history.log`，格式为北京时间(UTC+
 
 ## 卸载
 
-选菜单 5：脚本自动先解除 sing-box / Xray 里本脚本的接入并重启核心，再停 WireGuard 通道服务、删除 `ww`。随后会问是否删除本地账户凭据，默认否：
+选菜单 5：脚本自动先解除 sing-box / Xray 里本脚本的接入并重启核心，再停自动变 IP 监控和 WireGuard 通道服务、删除 `ww`。随后会问是否删除本地账户凭据，默认否：
 
 - 选否：凭据保留，以后选菜单 1 可复用同一账户。
 - 选是：删除账户、配置和旧账户备份，账户无法恢复；IPv6 历史记录保留。

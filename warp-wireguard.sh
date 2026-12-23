@@ -25,6 +25,8 @@ WGCF_BIN="$ROUTER_BIN_DIR/wgcf"
 ROUTER_BIN="$ROUTER_BIN_DIR/sing-box"
 IP_HISTORY_FILE="${WARP_WIREGUARD_IP_HISTORY_FILE:-$STATE_DIR/ip-history.log}"
 ROUTER_SERVICE=warp-wireguard-router
+IP_MONITOR_SCRIPT="$ROUTER_BIN_DIR/ip-monitor.sh"
+IP_MONITOR_SERVICE=warp-wireguard-ip-monitor
 UNLOCK_DOMAINS="google.com googleapis.com gstatic.com youtube.com googlevideo.com ytimg.com chatgpt.com openai.com oaistatic.com oaiusercontent.com netflix.com nflxvideo.net nflximg.net disneyplus.com"
 SCRIPT_URL="https://raw.githubusercontent.com/andrewyang86/warp-wireguard-muse261224/main/warp-wireguard.sh"
 SHORTCUT_PATH="${WARP_WIREGUARD_SHORTCUT_PATH:-/usr/local/bin/ww}"
@@ -547,6 +549,68 @@ mark_current_ipv6() {
   green "已记录: $v6 -> $mark"
 }
 
+install_ip_monitor() { # 后台每分钟检查 IPv6 出口,发现自动跳 IP 就记录(未标记)
+  [ "$(id -u)" = "0" ] || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  [ -f "$SYSTEMD_DIR/$ROUTER_SERVICE.service" ] || return 0
+  mkdir -p "$ROUTER_BIN_DIR" "$STATE_DIR" 2>/dev/null || return 0
+  cat > "$IP_MONITOR_SCRIPT" <<'EOS'
+#!/usr/bin/env bash
+# warp-wireguard IPv6 自动跳 IP 监测:每分钟由 systemd timer 调用一次
+set -uo pipefail
+STATE_DIR=/etc/warp-wireguard
+HISTORY_FILE="$STATE_DIR/ip-history.log"
+LAST_FILE="$STATE_DIR/last-ipv6.txt"
+mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
+v6="$(curl -s --max-time 10 --socks5-hostname 127.0.0.1:40005 https://api6.ipify.org 2>/dev/null || true)"
+[ -n "$v6" ] || exit 0
+last=""
+[ -f "$LAST_FILE" ] && last="$(cat "$LAST_FILE" 2>/dev/null || true)"
+if [ -z "$last" ]; then
+  printf '%s\n' "$v6" > "$LAST_FILE"
+  exit 0
+fi
+if [ "$v6" != "$last" ]; then
+  printf '%s\t%s\t%s\t%s\n' "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S 北京时间(UTC+8)')" \
+    "自动检测IP变化(原:$last)" "$v6" "未标记" >> "$HISTORY_FILE" 2>/dev/null || true
+  printf '%s\n' "$v6" > "$LAST_FILE"
+fi
+EOS
+  chmod +x "$IP_MONITOR_SCRIPT"
+  cat > "$SYSTEMD_DIR/$IP_MONITOR_SERVICE.service" <<EOF
+[Unit]
+Description=warp-wireguard IPv6 egress change monitor
+After=network-online.target $ROUTER_SERVICE.service
+
+[Service]
+Type=oneshot
+ExecStart=$IP_MONITOR_SCRIPT
+EOF
+  cat > "$SYSTEMD_DIR/$IP_MONITOR_SERVICE.timer" <<EOF
+[Unit]
+Description=Run warp-wireguard IPv6 monitor every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Unit=$IP_MONITOR_SERVICE.service
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable --now "$IP_MONITOR_SERVICE.timer" >/dev/null 2>&1 || true
+}
+
+remove_ip_monitor() { # 卸载时停掉自动跳 IP 监测;历史记录保留
+  systemctl disable --now "$IP_MONITOR_SERVICE.timer" >/dev/null 2>&1 || true
+  rm -f "$SYSTEMD_DIR/$IP_MONITOR_SERVICE.service" \
+        "$SYSTEMD_DIR/$IP_MONITOR_SERVICE.timer" \
+        "$IP_MONITOR_SCRIPT" "$STATE_DIR/last-ipv6.txt"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
 test_egress() {
   local ip google
   ip="$(curl -s --max-time 10 --socks5-hostname "127.0.0.1:$FIXED_PORT" https://api64.ipify.org 2>/dev/null || true)"
@@ -971,6 +1035,7 @@ install_all() {
   ensure_account || return 1
   write_router_config || return 1
   install_router_service || return 1
+  install_ip_monitor
   test_egress || yellow "WireGuard 通道服务已启动,但本次出口测试未拿到完整结果,请选菜单 4 复测。"
   record_current_ipv6_unmarked "选项1安装/注册" "$TEST_IPV6"
   echo
@@ -1037,6 +1102,7 @@ reregister_warp() {
     return 1
   fi
 
+  install_ip_monitor
   test_egress || yellow "新 WireGuard 通道已通过双栈自检,但 Google/出口测试未拿到完整结果,请选菜单 4 复测。"
   record_current_ipv6_unmarked "选项6重新注册" "$TEST_IPV6"
   green "重新注册完成。节点配置不用改,通道端口不变;旧账户备份保留在 $backup_dir。"
@@ -1057,6 +1123,7 @@ uninstall_all() {
       fi
     fi
   done
+  remove_ip_monitor
   systemctl disable --now "$ROUTER_SERVICE" >/dev/null 2>&1 || true
   rm -f "$SYSTEMD_DIR/$ROUTER_SERVICE.service"
   systemctl daemon-reload >/dev/null 2>&1 || true
@@ -1074,6 +1141,7 @@ uninstall_all() {
 
 main_menu() {
   install_shortcut
+  install_ip_monitor
   while true; do
   echo "==============================================="
   echo "  WireGuard WARP 通道脚本"
@@ -1087,7 +1155,7 @@ main_menu() {
   echo "  5) 卸载 (自动先解除本脚本接入,再停 WireGuard 通道)"
   echo "  6) 重新注册 WireGuard 账户"
   echo "  7) 解除本脚本节点接入,恢复直连 (保留 WireGuard 通道)"
-  echo "  8) 查看 IPv6 记录 (选项1/4/6未标记 + 我的手动标记,最近 50 条)"
+  echo "  8) 查看 IPv6 记录 (选项1/4/6/自动变IP未标记 + 我的手动标记,最近 50 条)"
   echo "  9) 标记目前的 IPv6 出口 (询问 y=不送中 / n=送中,并记录)"
   echo "  0) 退出"
   case "$(ask "请输入序号" "1")" in
