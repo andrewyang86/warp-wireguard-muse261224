@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # warp-wireguard.sh
-# 独立的 WireGuard WARP 固定出口脚本
+# 独立的 WireGuard WARP 通道脚本
 #
 # 它做三件事:
-#   1. 用 wgcf 注册你自己的 WireGuard WARP 账户,固定 IPv6 写在本地配置里
-#   2. 用一个独立的 sing-box 小服务提供固定出口通道:
+#   1. 用 wgcf 注册你自己的 WireGuard WARP 账户,隧道 IPv6 写在本地配置里
+#   2. 用一个独立的 sing-box 小服务提供 WireGuard 出口通道:
 #        127.0.0.1:40005  WireGuard WARP 双栈出口 (优先 IPv6,无 AAAA 时回落 IPv4)
 #   3. 可选:自动把你的 sing-box / Xray 节点配置接上 40005
 #      (改前自动备份,改后自动校验,校验失败自动还原)
@@ -218,11 +218,11 @@ register_new_account() { # 调用前须保证 account/profile 不存在;不输�
   green "WireGuard WARP 账户已注册,凭据只保存在 $STATE_DIR。"
 }
 
-ensure_account() { # 已有账户复用,不换固定地址
+ensure_account() { # 已有账户复用,不换账户
   ensure_state_dirs || return 1
   if [ -f "$ACCOUNT_FILE" ] && [ -f "$PROFILE_FILE" ]; then
     secure_credential_files
-    info "检测到已有 WireGuard WARP 账户,复用现有固定地址,不重新注册。"
+    info "检测到已有 WireGuard WARP 账户,复用现有账户,不重新注册。"
     return 0
   fi
   if [ -f "$ACCOUNT_FILE" ] && [ ! -f "$PROFILE_FILE" ]; then
@@ -257,7 +257,7 @@ ensure_router_binary() {
     chmod +x "$ROUTER_BIN"
     return 0
   fi
-  info "未找到可用的 sing-box,正在下载官方最新版(只用于固定出口通道,不影响你的节点)..."
+  info "未找到可用的 sing-box,正在下载官方最新版(只用于 WireGuard 出口通道,不影响你的节点)..."
   local arch tag ver url tmp
   arch="$(singbox_arch)" || { red "错误: 不支持的架构: $(uname -m)"; return 1; }
   tag="$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest \
@@ -441,18 +441,18 @@ os.chmod(out_path, 0o600)
 PYEOF
   then
     rm -f "$tmp_config"
-    red "错误: 生成固定通道配置失败,原配置未改动。"
+    red "错误: 生成 WireGuard 通道配置失败,原配置未改动。"
     return 1
   fi
   chmod 600 "$tmp_config" || { rm -f "$tmp_config"; return 1; }
   if [ -x "$ROUTER_BIN" ]; then
     if ! "$ROUTER_BIN" check -c "$tmp_config"; then
       rm -f "$tmp_config"
-      red "错误: 固定通道配置校验失败,原配置未改动。"
+      red "错误: WireGuard 通道配置校验失败,原配置未改动。"
       return 1
     fi
   else
-    yellow "未找到 router sing-box 二进制,固定通道配置未经校验。"
+    yellow "未找到 router sing-box 二进制,WireGuard 通道配置未经校验。"
   fi
   mv "$tmp_config" "$ROUTER_CONFIG" || { rm -f "$tmp_config"; return 1; }
   chmod 600 "$ROUTER_CONFIG"
@@ -463,7 +463,7 @@ install_router_service() {
   mkdir -p "$SYSTEMD_DIR" || return 1
   cat > "$SYSTEMD_DIR/$ROUTER_SERVICE.service" <<EOF
 [Unit]
-Description=WARP WireGuard fixed egress channel router (127.0.0.1:$FIXED_PORT)
+Description=WARP WireGuard channel router (127.0.0.1:$FIXED_PORT)
 After=network-online.target
 Wants=network-online.target
 
@@ -480,11 +480,11 @@ EOF
   systemctl daemon-reload || return 1
   systemctl enable "$ROUTER_SERVICE" >/dev/null 2>&1 || return 1
   systemctl restart "$ROUTER_SERVICE" \
-    || { red "错误: 启动固定通道服务失败: journalctl -u $ROUTER_SERVICE -n 50"; return 1; }
+    || { red "错误: 启动 WireGuard 通道服务失败: journalctl -u $ROUTER_SERVICE -n 50"; return 1; }
   sleep 2
   systemctl is-active --quiet "$ROUTER_SERVICE" \
-    || { red "错误: 固定通道服务未运行: journalctl -u $ROUTER_SERVICE -n 50"; return 1; }
-  green "固定出口通道已就绪: socks5://127.0.0.1:$FIXED_PORT"
+    || { red "错误: WireGuard 通道服务未运行: journalctl -u $ROUTER_SERVICE -n 50"; return 1; }
+  green "WireGuard 出口通道已就绪: socks5://127.0.0.1:$FIXED_PORT"
 }
 
 ensure_router_running() {
@@ -497,7 +497,7 @@ ensure_router_running() {
     install_router_service || return 1
     return 0
   fi
-  red "错误: 固定通道尚未安装,请先选菜单 1。"
+  red "错误: WireGuard 通道尚未安装,请先选菜单 1。"
   return 1
 }
 
@@ -511,10 +511,10 @@ record_ip_history() { # record_ip_history <来源> <IPv6> <标记>
 
 show_ip_history() {
   if [ -s "$IP_HISTORY_FILE" ]; then
-    info "最近 50 条固定 IPv6 记录 ($IP_HISTORY_FILE):"
+    info "最近 50 条 IPv6 出口记录 ($IP_HISTORY_FILE):"
     tail -n 50 "$IP_HISTORY_FILE"
   else
-    yellow "还没有固定 IPv6 记录。选 1、4 或 6 后会自动记录当次 IPv6(未标记),选 9 可手动标记 y/n。"
+    yellow "还没有 IPv6 出口记录。选 1、4 或 6 后会自动记录当次 IPv6(未标记),选 9 可手动标记 y/n。"
   fi
 }
 
@@ -526,17 +526,17 @@ record_current_ipv6_unmarked() { # $1 = 来源;只记录地址,不做 y/n 标记
   local v6="${2:-}"
   [ -n "$v6" ] || v6="$(fetch_current_ipv6)"
   record_ip_history "$1" "$v6" "未标记"
-  info "已记录本次固定 IPv6 出口(未标记): ${v6:-获取失败}。需要标记时选 9。"
+  info "已记录本次 IPv6 出口(未标记): ${v6:-获取失败}。需要标记时选 9。"
 }
 
 mark_current_ipv6() {
   local v6 ans mark
   v6="$(fetch_current_ipv6)"
   if [ -z "$v6" ]; then
-    yellow "获取不到目前的固定 IPv6 出口,请先确认固定通道正常(选 4 测试)。"
+    yellow "获取不到目前的 IPv6 出口,请先确认 WireGuard 通道正常(选 4 测试)。"
     return 0
   fi
-  info "目前的固定 IPv6 出口: $v6"
+  info "目前的 IPv6 出口: $v6"
   ans="$(ask "这个 IPv6 目前不送中吗? y=不送中/可用 n=送中/不可用 (y/n)" "")"
   case "$ans" in
     y|Y|yes|YES) mark="手动标记:y,不送中/可用" ;;
@@ -554,14 +554,14 @@ test_egress() {
   google="$(curl -s --max-time 10 -o /dev/null -D - -A 'Mozilla/5.0' \
     -x "socks5h://127.0.0.1:$FIXED_PORT" 'https://www.google.com/search?q=weather&hl=en' 2>/dev/null \
     | grep -iE '^(HTTP|location)' | tr -d '\r' | paste -sd' ' -)"
-  info "[固定通道] 出口IP: ${ip:-获取失败}"
-  info "[固定通道] IPv6出口: ${TEST_IPV6:-获取失败}"
-  info "[固定通道] Google: ${google:-无响应}"
+  info "[WireGuard通道] 出口IP: ${ip:-获取失败}"
+  info "[WireGuard通道] IPv6出口: ${TEST_IPV6:-获取失败}"
+  info "[WireGuard通道] Google: ${google:-无响应}"
   case "$google" in
-    *google.com.hk*|*google.cn*) yellow "[固定通道] Google 本次跳香港/大陆,此固定出口本次测试送中" ;;
-    *"/sorry/"*) yellow "[固定通道] Google 本次弹人机验证,此固定出口被标记" ;;
-    *" 200"*) green "[固定通道] Google 本次正常,未见送中" ;;
-    *) yellow "[固定通道] Google 本次无明确结果,不能据此判断是否送中" ;;
+    *google.com.hk*|*google.cn*) yellow "[WireGuard通道] Google 本次跳香港/大陆,此出口本次测试送中" ;;
+    *"/sorry/"*) yellow "[WireGuard通道] Google 本次弹人机验证,此出口被标记" ;;
+    *" 200"*) green "[WireGuard通道] Google 本次正常,未见送中" ;;
+    *) yellow "[WireGuard通道] Google 本次无明确结果,不能据此判断是否送中" ;;
   esac
   [ -n "$ip" ] || [ -n "$TEST_IPV6" ]
 }
@@ -846,13 +846,13 @@ restart_core_service() { # $1=singbox|xray $2=auto 时不询问直接重启
   fi
 }
 
-check_channel_before_patch() { # 接入前先测固定通道,坏通道默认不接入
+check_channel_before_patch() { # 接入前先测 WireGuard 通道,坏通道默认不接入
   if check_fixed_channel; then
-    green "固定通道 127.0.0.1:$FIXED_PORT 测试通过,IPv6 出口: $TEST_IPV6"
+    green "WireGuard 通道 127.0.0.1:$FIXED_PORT 测试通过,IPv6 出口: $TEST_IPV6"
     return 0
   fi
-  red "固定通道 127.0.0.1:$FIXED_PORT 测试失败:拿不到完整双栈出口,先不接入,节点配置保持原样。"
-  yellow "可先选菜单 4 测试固定通道,或选菜单 1 重新安装/注册通道。"
+  red "WireGuard 通道 127.0.0.1:$FIXED_PORT 测试失败:拿不到完整双栈出口,先不接入,节点配置保持原样。"
+  yellow "可先选菜单 4 测试 WireGuard 通道,或选菜单 1 重新安装/注册通道。"
   confirm_no "仍要把节点接入这个通道吗?"
 }
 
@@ -877,11 +877,11 @@ patch_flow() { # $1=singbox|xray $2=quick 时快捷接入:全部流量+自动重
 
   if [ "${2:-}" = "quick" ]; then
     scope=all
-    info "$label 快捷接入:WireGuard 固定出口 (127.0.0.1:$FIXED_PORT) + 全部流量"
+    info "$label 快捷接入:WireGuard 出口 (127.0.0.1:$FIXED_PORT) + 全部流量"
   else
-    info "选择套固定 WARP 的范围:"
+    info "选择套 WireGuard WARP 的范围:"
     info "  1) 只套解锁域名 (Google/ChatGPT/Netflix 等)"
-    info "  2) 全部流量都套固定 WARP"
+    info "  2) 全部流量都套 WireGuard WARP"
     case "$(ask "请输入序号" "1")" in
       2) scope=all ;;
       *) scope=domains ;;
@@ -962,7 +962,7 @@ unpatch_flow() { # $1=singbox|xray $2=auto 时自动重启
 }
 
 install_all() {
-  confirm_no "开始安装/注册 WireGuard WARP + 固定通道 127.0.0.1:$FIXED_PORT 吗? (已有账户会复用,不换固定地址;只安装,不接入节点)" \
+  confirm_no "开始安装/注册 WireGuard WARP + 通道 127.0.0.1:$FIXED_PORT 吗? (已有账户会复用,不换账户;只安装,不接入节点)" \
     || { info "已取消安装,回到菜单"; return 0; }
   require_root_debian || return 1
   check_port || return 1
@@ -971,10 +971,10 @@ install_all() {
   ensure_account || return 1
   write_router_config || return 1
   install_router_service || return 1
-  test_egress || yellow "固定通道服务已启动,但本次出口测试未拿到完整结果,请选菜单 4 复测。"
+  test_egress || yellow "WireGuard 通道服务已启动,但本次出口测试未拿到完整结果,请选菜单 4 复测。"
   record_current_ipv6_unmarked "选项1安装/注册" "$TEST_IPV6"
   echo
-  green "安装完毕。节点尚未接入固定通道,已回到菜单:选 2 逐项接入,或选 3 快捷接入;选 0 退出。"
+  green "安装完毕。节点尚未接入 WireGuard 通道,已回到菜单:选 2 逐项接入,或选 3 快捷接入;选 0 退出。"
 }
 
 restore_reregister_backup() { # $1=备份目录 $2=是否有旧账户 $3=原先是否有 router unit
@@ -1001,10 +1001,10 @@ restore_reregister_backup() { # $1=备份目录 $2=是否有旧账户 $3=原先�
 
 reregister_warp() {
   require_root_debian || return 1
-  yellow "重新注册会换一个新的 WireGuard 固定 IPv6 地址,新地址不保证干净。"
-  yellow "如果当前固定地址可用,不建议重新注册;频繁注册可能被 Cloudflare 限速。"
-  confirm_no "确定要重新注册 WireGuard WARP 账户换固定地址吗?" \
-    || { info "已取消,当前固定地址保持不变"; return 0; }
+  yellow "重新注册会换一个新的 WireGuard 账户和隧道 IPv6 地址,新地址不保证干净。"
+  yellow "如果当前出口可用,不建议重新注册;频繁注册可能被 Cloudflare 限速。"
+  confirm_no "确定要重新注册 WireGuard WARP 账户换账户吗?" \
+    || { info "已取消,当前账户保持不变"; return 0; }
   check_port || return 1
   ensure_state_dirs || return 1
   ensure_router_binary || return 1
@@ -1027,7 +1027,7 @@ reregister_warp() {
     red "重新注册或新通道自检失败,正在恢复旧账户..."
     if restore_reregister_backup "$backup_dir" "$had_old" "$had_unit"; then
       if [ "$had_old" = "1" ]; then
-        yellow "已恢复旧账户并重启固定通道,旧固定地址继续使用。"
+        yellow "已恢复旧账户并重启 WireGuard 通道,旧账户继续使用。"
       else
         yellow "原先没有旧账户,已清理失败的新账户和通道服务。"
       fi
@@ -1037,7 +1037,7 @@ reregister_warp() {
     return 1
   fi
 
-  test_egress || yellow "新固定通道已通过双栈自检,但 Google/出口测试未拿到完整结果,请选菜单 4 复测。"
+  test_egress || yellow "新 WireGuard 通道已通过双栈自检,但 Google/出口测试未拿到完整结果,请选菜单 4 复测。"
   record_current_ipv6_unmarked "选项6重新注册" "$TEST_IPV6"
   green "重新注册完成。节点配置不用改,通道端口不变;旧账户备份保留在 $backup_dir。"
 }
@@ -1049,7 +1049,7 @@ uninstall_all() {
     [ "$core" = "singbox" ] && label="sing-box" || label="Xray"
     cfg="$(detect_config "$core" || true)"
     if [ -n "$cfg" ] && [ -f "$cfg" ] && grep -q "warp-wireguard-fixed" "$cfg"; then
-      info "检测到 $label 配置接了本脚本固定通道 ($cfg),先解除接入..."
+      info "检测到 $label 配置接了本脚本 WireGuard 通道 ($cfg),先解除接入..."
       if unpatch_config "$core" "$cfg"; then
         restart_core_service "$core" auto
       else
@@ -1061,14 +1061,14 @@ uninstall_all() {
   rm -f "$SYSTEMD_DIR/$ROUTER_SERVICE.service"
   systemctl daemon-reload >/dev/null 2>&1 || true
   remove_shortcut
-  green "已停掉固定通道服务,节点已恢复 VPS 原出口;MASQUE 通道未受影响。"
-  if confirm_no "同时删除本地 WireGuard 账户凭据吗? (删除后固定地址无法恢复;历史记录保留)"; then
+  green "已停掉 WireGuard 通道服务,节点已恢复 VPS 原出口;MASQUE 通道未受影响。"
+  if confirm_no "同时删除本地 WireGuard 账户凭据吗? (删除后账户无法恢复;历史记录保留)"; then
     rm -f "$ACCOUNT_FILE" "$PROFILE_FILE" "$ROUTER_CONFIG"
     rm -rf "$STATE_DIR"/backup-*
     green "本地账户凭据已删除,IPv6 历史记录保留在 $IP_HISTORY_FILE。"
   else
     secure_credential_files
-    info "本地账户凭据保留在 $STATE_DIR,以后选菜单 1 可复用同一固定地址。"
+    info "本地账户凭据保留在 $STATE_DIR,以后选菜单 1 可复用同一账户。"
   fi
 }
 
@@ -1076,19 +1076,19 @@ main_menu() {
   install_shortcut
   while true; do
   echo "==============================================="
-  echo "  WireGuard WARP 固定出口脚本"
-  echo "  固定通道: 127.0.0.1:$FIXED_PORT (双栈,优先 IPv6)"
+  echo "  WireGuard WARP 通道脚本"
+  echo "  WireGuard 通道: 127.0.0.1:$FIXED_PORT (双栈,优先 IPv6)"
   echo "  可与 MASQUE 40001-40004 并存,节点接入时任选"
   echo "==============================================="
-  echo "  1) 安装/注册 WireGuard WARP + 固定通道 (只安装,不接入节点;已有账户复用)"
+  echo "  1) 安装/注册 WireGuard WARP + 通道 (只安装,不接入节点;已有账户复用)"
   echo "  2) 逐项接入 sing-box/Xray (只选范围:解锁域名/全部流量)"
-  echo "  3) 快捷接入 (sing-box + Xray 全部流量走固定通道,自动重启)"
-  echo "  4) 测试固定通道出口 IP、IPv6 和 Google 是否送中"
-  echo "  5) 卸载 (自动先解除本脚本接入,再停固定通道)"
-  echo "  6) 重新注册 WireGuard 账户换固定地址"
-  echo "  7) 解除本脚本节点接入,恢复直连 (保留固定通道)"
+  echo "  3) 快捷接入 (sing-box + Xray 全部流量走 WireGuard 通道,自动重启)"
+  echo "  4) 测试 WireGuard 通道出口 IP、IPv6 和 Google 是否送中"
+  echo "  5) 卸载 (自动先解除本脚本接入,再停 WireGuard 通道)"
+  echo "  6) 重新注册 WireGuard 账户"
+  echo "  7) 解除本脚本节点接入,恢复直连 (保留 WireGuard 通道)"
   echo "  8) 查看 IPv6 记录 (选项1/4/6未标记 + 我的手动标记,最近 50 条)"
-  echo "  9) 标记目前的固定 IPv6 (询问 y=不送中 / n=送中,并记录)"
+  echo "  9) 标记目前的 IPv6 出口 (询问 y=不送中 / n=送中,并记录)"
   echo "  0) 退出"
   case "$(ask "请输入序号" "1")" in
     1) install_all ;;
