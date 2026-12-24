@@ -1279,7 +1279,7 @@ toggle_pause() { # 菜单9:暂停/恢复本脚本后台监测+自动刷IP(通道
     green "已恢复:后台监测和自动刷 IP 重新工作。"
   else
     : > "$STATE_DIR/paused"
-    yellow "已暂停休息:后台不再监测跳 IP、不再自动刷 IP、不抢节点。通道本身保持运行,手动选 1/4/6 仍可测,选菜单 9 开始刷。"
+    yellow "已暂停休息:后台不再监测跳 IP、不再自动刷 IP、不抢节点。通道本身保持运行,手动选 1/4/6 仍可测,选菜单 4 开始刷。"
   fi
 }
 reroll_finish() { # 刷 IP 结束(成功或放弃)后直接执行选项3:双核心全部流量接入本通道并重启
@@ -1289,11 +1289,11 @@ reroll_finish() { # 刷 IP 结束(成功或放弃)后直接执行选项3:双核�
   patch_flow xray quick </dev/null || true
 }
 maybe_auto_reroll_or_finish() { # 选项1/6:通过直接执行选项3,风险自动刷(暂停时都不做)
-  [ -f "$STATE_DIR/paused" ] && { yellow "本脚本已暂停(休息中),不自动刷 IP、不执行选项 3。选菜单 9 开始刷。"; return 0; }
+  [ -f "$STATE_DIR/paused" ] && { yellow "本脚本已暂停(休息中),不自动刷 IP、不执行选项 3。选菜单 4 开始刷。"; return 0; }
   if [ "${TEST_FAIL:-1}" = "0" ]; then reroll_finish; else auto_reroll; fi
 }
 maybe_auto_reroll() {
-  [ -f "$STATE_DIR/paused" ] && { yellow "本脚本已暂停(休息中),不自动刷 IP。选菜单 9 开始刷。"; return 0; }
+  [ -f "$STATE_DIR/paused" ] && { yellow "本脚本已暂停(休息中),不自动刷 IP。选菜单 4 开始刷。"; return 0; }
   [ "${TEST_FAIL:-1}" = "0" ] && return 0
   [ "${AUTO_REROLLING:-0}" = "1" ] && return 0
   auto_reroll
@@ -1342,12 +1342,11 @@ main_menu() {
   echo "  1) 安装/注册 WireGuard WARP + 通道 (只安装,不接入节点;已有账户复用)"
   echo "  2) 逐项接入 sing-box/Xray (只选范围:解锁域名/全部流量)"
   echo "  3) 快捷接入 (sing-box + Xray 全部流量走 WireGuard 通道,自动重启)"
-  echo "  4) 测试 WireGuard 通道出口 IP、IPv6 和 Google 是否送中"
+  if [ -f "$STATE_DIR/paused" ]; then echo "  4) 开始刷 (当前:已暂停)"; else echo "  4) 暂停刷 (当前:刷 IP 工作中)"; fi
   echo "  5) 卸载 (自动先解除本脚本接入,再停 WireGuard 通道)"
   echo "  6) 重新注册 WireGuard 账户"
   echo "  7) 解除本脚本节点接入,恢复直连 (保留 WireGuard 通道)"
   echo "  8) 查看 IPv6 记录 (先测 YouTube 并记录,风险自动刷;最近 50 条)"
-  if [ -f "$STATE_DIR/paused" ]; then echo "  9) 开始刷 (当前:已暂停)"; else echo "  9) 暂停刷 (当前:刷 IP 工作中)"; fi
   echo "  0) 退出"
   case "$(ask "请输入序号" "1")" in
     1) install_all ;;
@@ -1363,7 +1362,7 @@ main_menu() {
         patch_flow xray quick
       }
       ;;
-    4) test_egress; record_current_ipv6_unmarked "选项4测试" "$TEST_IPV6"; maybe_auto_reroll ;;
+    4) toggle_pause ;;
     5) uninstall_all ;;
     6) reregister_warp ;;
     7)
@@ -1373,7 +1372,6 @@ main_menu() {
       }
       ;;
     8) test_egress; record_current_ipv6_unmarked "选项8查看记录" "$TEST_IPV6"; maybe_auto_reroll; show_ip_history ;;
-    9) toggle_pause ;;
     0) info "已退出"; break ;;
     *) yellow "无效序号,请重新选择" ;;
   esac
