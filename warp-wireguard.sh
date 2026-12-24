@@ -529,6 +529,8 @@ record_current_ipv6_unmarked() { # $1 = 来源;只记录地址,不做 y/n 标记
   [ -n "$v6" ] || v6="$(fetch_current_ipv6)"
   local remark="检测通过"; [ "${TEST_FAIL:-1}" = "0" ] || remark="检测风险"
   record_ip_history "$1" "$v6" "$remark"
+  if [ "$remark" = "检测通过" ]; then printf 'pass\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true
+  elif [ "${AUTO_REROLLING:-0}" != "1" ]; then printf 'risk\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true; fi
   info "已记录本次 IPv6 出口($remark): ${v6:-获取失败}。"
 }
 
@@ -583,6 +585,18 @@ if [ "$v6" != "$last" ]; then
   printf '%s\t%s\tfrom %s\t%s\t%s\n' "$v6" "自动检测IP变化" "$last" "$remark" \
     "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S 北京时间(UTC+8)')" >> "$HISTORY_FILE" 2>/dev/null || true
   printf '%s\n' "$v6" > "$LAST_FILE"
+  prev=""; [ -f "$STATE_DIR/last-result.txt" ] && prev="$(cat "$STATE_DIR/last-result.txt" 2>/dev/null || true)"
+  if [ "$remark" = "检测通过" ]; then
+    printf 'pass\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true
+  elif [ "$prev" = "pass" ] || [ -z "$prev" ]; then
+    tmp_script="$(mktemp /tmp/warp-wireguard-reroll.XXXXXX.sh)"
+    if curl -fsSL --max-time 30 https://raw.githubusercontent.com/andrewyang86/warp-wireguard-muse261224/main/warp-wireguard.sh -o "$tmp_script"; then
+      WARP_AUTO_REROLL=1 bash "$tmp_script" || true
+    fi
+    rm -f "$tmp_script"
+  else
+    printf 'risk\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true
+  fi
 fi
 EOS
   chmod +x "$IP_MONITOR_SCRIPT"
@@ -594,6 +608,7 @@ After=network-online.target $ROUTER_SERVICE.service
 [Service]
 Type=oneshot
 ExecStart=$IP_MONITOR_SCRIPT
+TimeoutStartSec=1800
 EOF
   cat > "$SYSTEMD_DIR/$IP_MONITOR_SERVICE.timer" <<EOF
 [Unit]
@@ -1116,6 +1131,7 @@ install_all() {
   install_ip_monitor
   test_egress || yellow "WireGuard 通道服务已启动,但本次出口测试未拿到完整结果,请选菜单 4 复测。"
   record_current_ipv6_unmarked "选项1安装/注册" "$TEST_IPV6"
+  maybe_auto_reroll
   echo
   green "安装完毕。节点尚未接入 WireGuard 通道,已回到菜单:选 2 逐项接入,或选 3 快捷接入;选 0 退出。"
 }
@@ -1183,7 +1199,81 @@ reregister_warp() {
   install_ip_monitor
   test_egress || yellow "新 WireGuard 通道已通过双栈自检,但 Google/出口测试未拿到完整结果,请选菜单 4 复测。"
   record_current_ipv6_unmarked "选项6重新注册" "$TEST_IPV6"
+  maybe_auto_reroll
   green "重新注册完成。节点配置不用改,通道端口不变;旧账户备份保留在 $backup_dir。"
+}
+
+auto_reroll_reconnect() { # 选项1等效:同账户重启隧道换 IP
+  systemctl restart "$ROUTER_SERVICE" >/dev/null 2>&1 || return 1
+  sleep 2
+  systemctl is-active --quiet "$ROUTER_SERVICE" 2>/dev/null
+}
+auto_reroll_reregister() { # 选项6等效:备份旧账户后注册新账户(无确认),失败恢复旧账户
+  check_port >/dev/null 2>&1 || true
+  ensure_state_dirs || return 1
+  ensure_router_binary >/dev/null 2>&1 || return 1
+  download_wgcf >/dev/null 2>&1 || return 1
+  local backup_dir had_old=0 had_unit=0
+  backup_dir="$STATE_DIR/backup-$(date +%Y%m%d%H%M%S)-reroll"
+  mkdir -p "$backup_dir" || return 1
+  chmod 700 "$backup_dir"
+  [ -f "$ACCOUNT_FILE" ] && cp -a "$ACCOUNT_FILE" "$backup_dir/wgcf-account.toml"
+  [ -f "$PROFILE_FILE" ] && cp -a "$PROFILE_FILE" "$backup_dir/wgcf-profile.conf"
+  [ -f "$ROUTER_CONFIG" ] && cp -a "$ROUTER_CONFIG" "$backup_dir/router.json"
+  { [ -f "$ACCOUNT_FILE" ] || [ -f "$PROFILE_FILE" ] || [ -f "$ROUTER_CONFIG" ]; } && had_old=1
+  [ -f "$SYSTEMD_DIR/$ROUTER_SERVICE.service" ] && had_unit=1
+  chmod 600 "$backup_dir"/* 2>/dev/null || true
+  rm -f "$ACCOUNT_FILE" "$PROFILE_FILE"
+  if ! register_new_account >/dev/null 2>&1 || ! write_router_config >/dev/null 2>&1 \
+     || ! install_router_service >/dev/null 2>&1 || ! check_fixed_channel; then
+    restore_reregister_backup "$backup_dir" "$had_old" "$had_unit" >/dev/null 2>&1 || true
+    return 1
+  fi
+  return 0
+}
+auto_reroll() { # 检测风险后自动刷:每账户选项1最多10次,共3个账户30次;通过即停
+  [ "${AUTO_REROLLING:-0}" = "1" ] && return 0
+  require_root_debian || return 0
+  mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+  exec 9>"$STATE_DIR/reroll.lock" 2>/dev/null || return 0
+  flock 9 2>/dev/null || true
+  AUTO_REROLLING=1
+  local round attempt total=0
+  yellow "检测风险,开始自动刷 IP:每账户重连最多 10 次,共 3 个账户最多 30 次,检测通过即停。"
+  for round in 1 2 3; do
+    if [ "$round" -gt 1 ]; then
+      info "自动刷 IP:第 $round 个账户,重新注册..."
+      if auto_reroll_reregister; then
+        test_egress; record_current_ipv6_unmarked "自动刷IP换账户" "$TEST_IPV6"
+        if [ "${TEST_FAIL:-1}" = "0" ]; then
+          green "自动刷 IP 成功,新出口检测通过,停止刷 IP。"
+          AUTO_REROLLING=0; return 0
+        fi
+      else
+        yellow "自动刷 IP:重新注册失败(可能被限速),已恢复旧账户,继续尝试重连。"
+      fi
+    fi
+    for attempt in $(seq 1 10); do
+      total=$((total+1))
+      info "自动刷 IP:第 $total/30 次重连(账户 $round,第 $attempt/10 次)..."
+      auto_reroll_reconnect || yellow "本次重连失败,继续下一次。"
+      sleep 3
+      test_egress; record_current_ipv6_unmarked "自动刷IP第${total}次" "$TEST_IPV6"
+      if [ "${TEST_FAIL:-1}" = "0" ]; then
+        green "自动刷 IP 成功,新出口检测通过,停止刷 IP。"
+        AUTO_REROLLING=0; return 0
+      fi
+    done
+  done
+  printf 'risk-exhausted\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true
+  yellow "自动刷 IP 30 次仍未检测通过,放弃,保留现有 IP。下次从检测通过变检测风险时再自动刷。"
+  AUTO_REROLLING=0
+  return 0
+}
+maybe_auto_reroll() {
+  [ "${TEST_FAIL:-1}" = "0" ] && return 0
+  [ "${AUTO_REROLLING:-0}" = "1" ] && return 0
+  auto_reroll
 }
 
 uninstall_all() {
@@ -1249,7 +1339,7 @@ main_menu() {
         patch_flow xray quick
       }
       ;;
-    4) test_egress; record_current_ipv6_unmarked "选项4测试" "$TEST_IPV6" ;;
+    4) test_egress; record_current_ipv6_unmarked "选项4测试" "$TEST_IPV6"; maybe_auto_reroll ;;
     5) uninstall_all ;;
     6) reregister_warp ;;
     7)
@@ -1267,5 +1357,9 @@ main_menu() {
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  main_menu
+  if [ "${WARP_AUTO_REROLL:-0}" = "1" ]; then
+    auto_reroll
+  else
+    main_menu
+  fi
 fi
