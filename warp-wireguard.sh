@@ -524,8 +524,15 @@ fetch_current_ipv6() {
   curl -s --max-time 10 --socks5-hostname "127.0.0.1:$FIXED_PORT" https://api6.ipify.org 2>/dev/null || true
 }
 
+sync_last_ipv6() { # 同步后台监测的旧地址,不写选项8记录:选项1/6/刷IP换的地址不算自动跳IP
+  mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+  local v6
+  v6="$(fetch_current_ipv6)"
+  [ -n "$v6" ] && printf '%s\n' "$v6" > "$STATE_DIR/last-ipv6.txt" 2>/dev/null || true
+}
 update_last_result() { # 只更新通过/风险状态,不写选项8记录
   mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+  sync_last_ipv6
   if [ "${TEST_FAIL:-1}" = "0" ]; then echo pass > "$STATE_DIR/last-result.txt"
   elif [ "${AUTO_REROLLING:-0}" != "1" ]; then echo risk > "$STATE_DIR/last-result.txt"; fi
 }
@@ -534,6 +541,7 @@ record_current_ipv6_unmarked() { # $1 = 来源;只记录地址,不做 y/n 标记
   [ -n "$v6" ] || v6="$(fetch_current_ipv6)"
   local remark="检测通过"; [ "${TEST_FAIL:-1}" = "0" ] || remark="检测风险"
   record_ip_history "$1" "$v6" "$remark"
+  [ -n "$v6" ] && printf '%s\n' "$v6" > "$STATE_DIR/last-ipv6.txt" 2>/dev/null || true
   if [ "$remark" = "检测通过" ]; then printf 'pass\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true
   elif [ "${AUTO_REROLLING:-0}" != "1" ]; then printf 'risk\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true; fi
   info "已记录本次 IPv6 出口($remark): ${v6:-获取失败}。"
@@ -554,6 +562,8 @@ HISTORY_FILE="$STATE_DIR/ip-history.log"
 LAST_FILE="$STATE_DIR/last-ipv6.txt"
 mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
 [ -f "$STATE_DIR/paused" ] && exit 0
+# 自动刷 IP 进行中时不监测:刷的过程换的地址不算自动跳IP,刷完脚本会同步旧地址
+flock -n "$STATE_DIR/reroll.lock" true 2>/dev/null || exit 0
 
 check_all() { # 跳 IP 后静默全测:Google/YouTube,全过才通过
   local port="$1" result code page parsed status reason stream_url stream_result stream_code stream_size
@@ -1288,6 +1298,7 @@ toggle_pause() { # 菜单9:暂停/恢复本脚本后台监测+自动刷IP(通道
   fi
 }
 reroll_finish() { # 刷 IP 结束(成功或放弃)后直接执行选项3:双核心全部流量接入本通道并重启
+  sync_last_ipv6
   info "自动刷 IP 结束,执行选项 3 快捷接入(sing-box + Xray 全部流量)..."
   patch_flow singbox quick </dev/null || true
   patch_flow xray quick </dev/null || true
