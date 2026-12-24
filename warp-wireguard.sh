@@ -1132,7 +1132,7 @@ install_all() {
   install_ip_monitor
   test_egress || yellow "WireGuard 通道服务已启动,但本次出口测试未拿到完整结果,请选菜单 4 复测。"
   record_current_ipv6_unmarked "选项1安装/注册" "$TEST_IPV6"
-  maybe_auto_reroll
+  maybe_auto_reroll_or_finish
   echo
   green "安装完毕。节点尚未接入 WireGuard 通道,已回到菜单:选 2 逐项接入,或选 3 快捷接入;选 0 退出。"
 }
@@ -1200,7 +1200,7 @@ reregister_warp() {
   install_ip_monitor
   test_egress || yellow "新 WireGuard 通道已通过双栈自检,但 YouTube/出口测试未拿到完整结果,请选菜单 4 复测。"
   record_current_ipv6_unmarked "选项6重新注册" "$TEST_IPV6"
-  maybe_auto_reroll
+  maybe_auto_reroll_or_finish
   green "重新注册完成。节点配置不用改,通道端口不变;旧账户备份保留在 $backup_dir。"
 }
 
@@ -1287,6 +1287,10 @@ reroll_finish() { # 刷 IP 结束(成功或放弃)后直接执行选项3:双核�
   info "自动刷 IP 结束,执行选项 3 快捷接入(sing-box + Xray 全部流量)..."
   patch_flow singbox quick </dev/null || true
   patch_flow xray quick </dev/null || true
+}
+maybe_auto_reroll_or_finish() { # 选项1/6:通过直接执行选项3,风险自动刷(暂停时都不做)
+  [ -f "$STATE_DIR/paused" ] && { yellow "本脚本已暂停(休息中),不自动刷 IP、不执行选项 3。选菜单 9 开始刷。"; return 0; }
+  if [ "${TEST_FAIL:-1}" = "0" ]; then reroll_finish; else auto_reroll; fi
 }
 maybe_auto_reroll() {
   [ -f "$STATE_DIR/paused" ] && { yellow "本脚本已暂停(休息中),不自动刷 IP。选菜单 9 开始刷。"; return 0; }
