@@ -769,6 +769,7 @@ test_egress() {
     *) TEST_FAIL=1; yellow "[WireGuard通道] Google 本次无明确结果,不能据此判断是否送中" ;;
   esac
   youtube_test "$FIXED_PORT" "WireGuard通道"
+  ipv4_risk_test "$FIXED_PORT" "WireGuard通道"
   [ -n "$ip" ] || [ -n "$TEST_IPV6" ]
 }
 
