@@ -565,10 +565,8 @@ mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
 # 自动刷 IP 进行中时不监测:刷的过程换的地址不算自动跳IP,刷完脚本会同步旧地址
 flock -n "$STATE_DIR/reroll.lock" true 2>/dev/null || exit 0
 
-check_all() { # 跳 IP 后静默全测:Google/YouTube,全过才通过
+check_all() { # 跳 IP 后静默测 YouTube
   local port="$1" result code page parsed status reason stream_url stream_result stream_code stream_size
-  result="$(curl -s --max-time 10 -o /dev/null -D - -A 'Mozilla/5.0' -x "socks5h://127.0.0.1:$port" 'https://www.google.com/search?q=weather&hl=en' 2>/dev/null | grep -iE '^(HTTP|location)' | tr -d '\r' | paste -sd' ' -)"
-  case "$result" in *google.com.hk*|*google.cn*|*"/sorry/"*) return 1;; *" 200"*) ;; *) return 1;; esac
   page="$(curl -s --compressed --max-time 15 -H 'Content-Type: application/json' -H 'User-Agent: com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip' -H 'X-YouTube-Client-Name: 3' -H 'X-YouTube-Client-Version: 20.10.38' --data '{"context":{"client":{"clientName":"ANDROID","clientVersion":"20.10.38","androidSdkVersion":34,"hl":"en","gl":"US"}},"videoId":"aqz-KE-bpKQ"}' -x "socks5h://127.0.0.1:$port" 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false' 2>/dev/null || true)"
   [ -n "$page" ] || return 1
   parsed="$(printf '%s' "$page" | python3 -c '
@@ -714,25 +712,12 @@ print(url)
 
 
 
-test_egress() {
+test_egress() { # 只测 YouTube 安卓端
   TEST_FAIL=0
-  local ip google
-  ip="$(curl -s --max-time 10 --socks5-hostname "127.0.0.1:$FIXED_PORT" https://api64.ipify.org 2>/dev/null || true)"
   TEST_IPV6="$(fetch_current_ipv6)"
-  google="$(curl -s --max-time 10 -o /dev/null -D - -A 'Mozilla/5.0' \
-    -x "socks5h://127.0.0.1:$FIXED_PORT" 'https://www.google.com/search?q=weather&hl=en' 2>/dev/null \
-    | grep -iE '^(HTTP|location)' | tr -d '\r' | paste -sd' ' -)"
-  info "[WireGuard通道] 出口IP: ${ip:-获取失败}"
   info "[WireGuard通道] IPv6出口: ${TEST_IPV6:-获取失败}"
-  info "[WireGuard通道] Google: ${google:-无响应}"
-  case "$google" in
-    *google.com.hk*|*google.cn*) TEST_FAIL=1; yellow "[WireGuard通道] Google 本次跳香港/大陆,此出口本次测试送中" ;;
-    *"/sorry/"*) TEST_FAIL=1; yellow "[WireGuard通道] Google 本次弹人机验证,此出口被标记" ;;
-    *" 200"*) green "[WireGuard通道] Google 本次正常,未见送中" ;;
-    *) TEST_FAIL=1; yellow "[WireGuard通道] Google 本次无明确结果,不能据此判断是否送中" ;;
-  esac
   youtube_test "$FIXED_PORT" "WireGuard通道"
-  [ -n "$ip" ] || [ -n "$TEST_IPV6" ]
+  [ -n "$TEST_IPV6" ]
 }
 
 check_fixed_channel() { # 接入/重新注册后自检:双栈都应拿到出口
@@ -1146,7 +1131,7 @@ install_all() {
   install_router_service || return 1
   install_ip_monitor
   test_egress || yellow "WireGuard 通道服务已启动,但本次出口测试未拿到完整结果,请选菜单 4 复测。"
-  update_last_result
+  record_current_ipv6_unmarked "选项1安装/注册" "$TEST_IPV6"
   maybe_auto_reroll
   echo
   green "安装完毕。节点尚未接入 WireGuard 通道,已回到菜单:选 2 逐项接入,或选 3 快捷接入;选 0 退出。"
@@ -1213,8 +1198,8 @@ reregister_warp() {
   fi
 
   install_ip_monitor
-  test_egress || yellow "新 WireGuard 通道已通过双栈自检,但 Google/出口测试未拿到完整结果,请选菜单 4 复测。"
-  update_last_result
+  test_egress || yellow "新 WireGuard 通道已通过双栈自检,但 YouTube/出口测试未拿到完整结果,请选菜单 4 复测。"
+  record_current_ipv6_unmarked "选项6重新注册" "$TEST_IPV6"
   maybe_auto_reroll
   green "重新注册完成。节点配置不用改,通道端口不变;旧账户备份保留在 $backup_dir。"
 }
@@ -1357,7 +1342,7 @@ main_menu() {
   echo "  5) 卸载 (自动先解除本脚本接入,再停 WireGuard 通道)"
   echo "  6) 重新注册 WireGuard 账户"
   echo "  7) 解除本脚本节点接入,恢复直连 (保留 WireGuard 通道)"
-  echo "  8) 查看 IPv6 记录 (只记选项4测试和自动跳IP,带检测通过/风险备注,最近 50 条)"
+  echo "  8) 查看 IPv6 记录 (先测 YouTube 并记录,风险自动刷;最近 50 条)"
   if [ -f "$STATE_DIR/paused" ]; then echo "  9) 开始刷 (当前:已暂停)"; else echo "  9) 暂停刷 (当前:刷 IP 工作中)"; fi
   echo "  0) 退出"
   case "$(ask "请输入序号" "1")" in
@@ -1383,7 +1368,7 @@ main_menu() {
         confirm "解除 Xray 的本脚本接入吗?" && unpatch_flow xray
       }
       ;;
-    8) show_ip_history ;;
+    8) test_egress; record_current_ipv6_unmarked "选项8查看记录" "$TEST_IPV6"; maybe_auto_reroll; show_ip_history ;;
     9) toggle_pause ;;
     0) info "已退出"; break ;;
     *) yellow "无效序号,请重新选择" ;;
