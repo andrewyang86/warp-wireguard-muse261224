@@ -606,7 +606,7 @@ if [ "$v6" = "$last" ] && [ "$now" -ge "$yt_due" ]; then
   prev=""; [ -f "$STATE_DIR/last-result.txt" ] && prev="$(cat "$STATE_DIR/last-result.txt" 2>/dev/null || true)"
   if [ "$remark" = "检测通过" ]; then
     printf 'pass\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true
-  elif [ "$prev" = "pass" ] || [ -z "$prev" ]; then
+  elif [ "$prev" != "risk-exhausted" ]; then
     printf '%s\t%s\t%s\t%s\n' "$v6" "定时检测风险" "$remark" "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S 北京时间(UTC+8)')" >> "$HISTORY_FILE" 2>/dev/null || true
     tmp_script="$(mktemp /tmp/warp-wireguard-reroll.XXXXXX.sh)"
     if curl -fsSL --max-time 30 https://raw.githubusercontent.com/andrewyang86/warp-wireguard-muse261224/main/warp-wireguard.sh -o "$tmp_script"; then
@@ -626,7 +626,7 @@ if [ "$v6" != "$last" ]; then
   prev=""; [ -f "$STATE_DIR/last-result.txt" ] && prev="$(cat "$STATE_DIR/last-result.txt" 2>/dev/null || true)"
   if [ "$remark" = "检测通过" ]; then
     printf 'pass\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true
-  elif [ "$prev" = "pass" ] || [ -z "$prev" ]; then
+  elif [ "$prev" != "risk-exhausted" ]; then
     tmp_script="$(mktemp /tmp/warp-wireguard-reroll.XXXXXX.sh)"
     if curl -fsSL --max-time 30 https://raw.githubusercontent.com/andrewyang86/warp-wireguard-muse261224/main/warp-wireguard.sh -o "$tmp_script"; then
       WARP_AUTO_REROLL=1 bash "$tmp_script" || true
