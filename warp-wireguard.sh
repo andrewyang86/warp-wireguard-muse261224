@@ -533,6 +533,7 @@ sync_last_ipv6() { # 同步后台监测的旧地址,不写选项8记录:选项1/
 update_last_result() { # 只更新通过/风险状态,不写选项8记录
   mkdir -p "$STATE_DIR" 2>/dev/null || return 0
   sync_last_ipv6
+  printf '%s\n' "$(date +%s)" > "$STATE_DIR/last-yt-check.txt" 2>/dev/null || true
   if [ "${TEST_FAIL:-1}" = "0" ]; then echo pass > "$STATE_DIR/last-result.txt"
   elif [ "${AUTO_REROLLING:-0}" != "1" ]; then echo risk > "$STATE_DIR/last-result.txt"; fi
 }
@@ -544,6 +545,7 @@ record_current_ipv6_unmarked() { # $1 = 来源;只记录地址,不做 y/n 标记
   [ -n "$v6" ] && printf '%s\n' "$v6" > "$STATE_DIR/last-ipv6.txt" 2>/dev/null || true
   if [ "$remark" = "检测通过" ]; then printf 'pass\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true
   elif [ "${AUTO_REROLLING:-0}" != "1" ]; then printf 'risk\n' > "$STATE_DIR/last-result.txt" 2>/dev/null || true; fi
+  printf '%s\n' "$(date +%s)" > "$STATE_DIR/last-yt-check.txt" 2>/dev/null || true
   info "已记录本次 IPv6 出口($remark): ${v6:-获取失败}。"
 }
 
